@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Seedance Studio · 短剧流水线</title>
+<style>
+:root{--bg:#0f1117;--panel:#171a23;--panel2:#1e222e;--border:#2a2f3d;--txt:#e6e9f0;--dim:#8a91a5;--acc:#5b8cff;--ok:#3ecf8e;--warn:#f5a623;--err:#ff5c5c}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font-family:"Segoe UI",system-ui,sans-serif;display:flex;height:100vh;overflow:hidden}
+.sidebar{width:230px;background:var(--panel);border-right:1px solid var(--border);padding:16px;display:flex;flex-direction:column;gap:12px}
+.logo{font-size:18px;font-weight:700}
+.logo small{display:block;font-size:11px;color:var(--dim);font-weight:400;margin-top:2px}
+button{background:var(--panel2);color:var(--txt);border:1px solid var(--border);border-radius:8px;padding:8px 12px;cursor:pointer;font-size:13px}
+button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button.warn{color:var(--warn)}
+button.danger{color:var(--err)}
+input,select,textarea{background:var(--panel2);border:1px solid var(--border);color:var(--txt);border-radius:8px;padding:8px;font-size:13px;font-family:inherit}
+textarea{resize:vertical;line-height:1.6}
+.main{flex:1;padding:20px;overflow-y:auto}
+.badge{font-size:11px;padding:2px 8px;border-radius:10px;border:1px solid var(--border);color:var(--dim)}
+.badge.ok{color:var(--ok);border-color:var(--ok)}
+.badge.warn{color:var(--warn);border-color:var(--warn)}
+.badge.err{color:var(--err);border-color:var(--err)}
+.projlist{display:flex;flex-direction:column;gap:6px;overflow-y:auto;flex:1}
+.projitem{padding:10px;border-radius:8px;border:1px solid var(--border);cursor:pointer;font-size:13px;display:flex;justify-content:space-between;align-items:center}
+.projitem.active{border-color:var(--acc);background:var(--panel2)}
+.projitem .del{opacity:.5;font-size:11px}
+.projitem:hover .del{opacity:1}
+.settings{display:flex;gap:6px;flex-wrap:wrap;font-size:12px;align-items:center}
+.settings select{padding:4px 6px;font-size:12px}
+h2{font-size:16px;margin-bottom:12px}
+.toolbar{display:flex;gap:8px;margin:0 -20px 16px;padding:12px 20px;background:var(--bg);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:20;align-items:center;flex-wrap:wrap}
+.seg{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px;display:grid;grid-template-columns:200px 1fr;gap:14px}
+.seg .left{display:flex;flex-direction:column;gap:8px}
+.seg .right{display:flex;flex-direction:column;gap:8px}
+.seg input{width:100%}
+.seg textarea{width:100%;min-height:96px;font-size:12.5px}
+textarea.narr{min-height:64px;border-color:#3d3560}
+.preview{width:200px;height:113px;background:#000;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px;overflow:hidden}
+.preview video{width:100%;height:100%;object-fit:contain}
+.seg .left>video{width:200px;height:113px;background:#000;border-radius:8px;object-fit:contain}
+.empty{color:var(--dim);text-align:center;padding:60px 0;font-size:14px}
+.hint{font-size:12px;color:var(--dim);margin:6px 0 14px;line-height:1.7}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.refs{display:flex;flex-direction:column;gap:6px;background:var(--panel2);border:1px dashed var(--border);border-radius:8px;padding:8px}
+.mini{padding:4px 8px;font-size:12px}
+.badge.ref{display:inline-flex;align-items:center;gap:4px;max-width:300px;overflow:hidden;white-space:nowrap}
+.badge.ref img{width:30px;height:30px;object-fit:cover;border-radius:4px;flex:none}
+.delref{cursor:pointer;color:var(--err);margin-left:2px;flex:none}
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <div class="logo">🎬 Seedance Studio<small>剧本 → 分镜 → 配音字幕 → 成片</small></div>
+  <div id="config" class="hint" style="margin:0"></div>
+  <button class="primary" onclick="newProject()">＋ 新建项目</button>
+  <div class="projlist" id="projlist"></div>
+</div>
+<div class="main" id="main"><div class="empty">← 左侧选择或新建一个项目开始</div></div>
+
+<script>
+let projects=[],cur=null,pollTimer=null,voices={};
+const $=id=>document.getElementById(id);
+
+async function api(path,opt){const r=await fetch(path,opt);if(!r.ok){const e=await r.json().catch(()=>({detail:r.statusText}));throw new Error(e.detail||JSON.stringify(e))}return r.json()}
+
+async function refresh(){
+  projects=await api('/api/projects');renderList();
+  const c=await api('/api/config');
+  $('config').innerHTML=`<span class="badge ${c.key_set?'ok':'err'}">API Key ${c.key_set?'已配置':'未配置'}</span><br><span class="badge">${c.model}</span><br><span class="badge ${c.ffmpeg?'ok':'err'}">ffmpeg ${c.ffmpeg?'✓':'缺失'}</span>`;
+  voices=await api('/api/voices');
+}
+
+function renderList(){
+  $('projlist').innerHTML=projects.map(p=>`<div class="projitem ${cur&&cur.id===p.id?'active':''}" onclick="openProject('${p.id}')">
+    <span>${p.name}</span><span class="del" onclick="delProject(event,'${p.id}')">🗑</span></div>`).join('');
+}
+
+async function newProject(){
+  const name=prompt('项目名称（如：重生之都市巅峰）');if(!name)return;
+  await api('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+  await refresh();
+}
+
+async function delProject(e,id){
+  e.stopPropagation();
+  if(!confirm('确定删除该项目及全部视频文件？'))return;
+  await api('/api/projects/'+id,{method:'DELETE'});
+  if(cur&&cur.id===id){cur=null;$('main').innerHTML='<div class="empty">← 左侧选择或新建一个项目开始</div>'}
+  refresh();
+}
+
+async function openProject(id){
+  cur=await api('/api/projects/'+id);renderList();renderMain();
+  // 打开项目时自动恢复轮询：有提交中/渲染中的片段就继续查状态
+  if(cur.segments.some(s=>['submitted','running'].includes(s.status)))startPolling();
+}
+
+const voiceOptions=(sel)=>Object.entries(voices).map(([k,v])=>`<option value="${k}" ${sel===k?'selected':''}>${v}</option>`).join('');
+
+function renderMain(){
+  const s=cur.settings;
+  const bgmTag=s.bgm?`<span class="badge ok">🎵 BGM 已上传</span><button onclick="delBgm()">移除BGM</button>`:`<button onclick="pickBgm()">🎵 上传BGM</button>`;
+  const segs=cur.segments.length?cur.segments.map(renderSeg).join(''):
+    '<div class="empty">还没有片段。把即梦段落式分镜提示词粘贴进来，一个 15 秒片段一个条目。</div>';
+  $('main').innerHTML=`
+  <div class="toolbar">
+    <h2 style="margin:0">📁 ${cur.name}</h2>
+    <span class="badge">${cur.segments.length} 个片段</span>
+    <div style="flex:1"></div>
+    <div class="settings">
+      时长 <select onchange="saveSetting('duration',this.value)">${[5,8,10,11,12].map(v=>`<option ${s.duration==v?'selected':''}>${v}</option>`).join('')}</select>
+      分辨率 <select onchange="saveSetting('resolution',this.value)">${['480p','720p','1080p'].map(v=>`<option ${s.resolution==v?'selected':''}>${v}</option>`).join('')}</select>
+      比例 <select onchange="saveSetting('ratio',this.value)">${['16:9','9:16','1:1'].map(v=>`<option ${s.ratio==v?'selected':''}>${v}</option>`).join('')}</select>
+      AI音频 <select onchange="saveSetting('generate_audio',this.value==='1')"><option value="1" ${s.generate_audio!==false?'selected':''}>开</option><option value="0" ${s.generate_audio===false?'selected':''}>关</option></select>
+      保留原声 <select onchange="saveSetting('keep_video_audio',this.value==='1')"><option value="0" ${s.keep_video_audio!==true?'selected':''}>关</option><option value="1" ${s.keep_video_audio===true?'selected':''}>开</option></select>
+      字号 <select onchange="saveSetting('fontsize',this.value)">${[12,14,16,18,20].map(v=>`<option ${s.fontsize==v?'selected':''}>${v}</option>`).join('')}</select>
+      BGM音量 <select onchange="saveSetting('bgm_volume',this.value)">${[0.1,0.2,0.3,0.4,0.5].map(v=>`<option ${s.bgm_volume==v?'selected':''}>${v}</option>`).join('')}</select>
+    </div>
+    <div class="row">${bgmTag}</div>
+    <button onclick="addSegment()">＋ 添加片段</button>
+    <button onclick="renderAll()">▶ 全部渲染</button>
+    <button onclick="postAll()">🎙 全部配音</button>
+    <button class="primary" onclick="merge()">🎞 合并成片</button>
+  </div>
+  <div class="hint">流程：Seedance 渲染片段（2.0 支持参考图 0–9 张 + 参考视频 0–3 个 + 参考音频 0–3 段，音频不可单独使用；参考视频仅公网 URL 且单个 2–15 秒）→ 填旁白 → 「配音+字幕」→ 合并成片。旁白/音色修改后需重新配音。</div>
+  ${segs}${cur.hasFinal?`<h2>🎬 成片</h2><video src="/api/projects/${cur.id}/final?${Date.now()}" controls preload="metadata" style="max-width:640px;border-radius:8px"></video><div class="row"><a href="/api/projects/${cur.id}/final" target="_blank" style="font-size:12px;color:var(--acc)">⤢ 新窗口播放</a></div>`:''}`;
+}
+
+function refItem(seg,kind,i){
+  const e=kind==='first_frame'?seg.refs.first_frame:seg.refs[kind][i];
+  if(!e)return '';
+  const del=`<span class="delref" onclick="delRef('${seg.id}','${kind}',${i})">✕</span>`;
+  if(kind==='videos')return `<span class="badge ref" title="${e.url.replace(/"/g,'&quot;')}">🎬 ${e.url.length>34?e.url.slice(0,34)+'…':e.url}${del}</span>`;
+  const src=`/api/segments/${seg.id}/refs/${kind}/${i}`;
+  const thumb=(kind==='first_frame'||kind==='images')?`<img src="${src}?t=${Date.now()}">`:'';
+  const ico=kind==='audios'?'🔊':'🖼';
+  const name=e.name||'';
+  return `<span class="badge ref" title="${name.replace(/"/g,'&quot;')}">${thumb}${ico} ${name.length>14?name.slice(0,11)+'…':name}${del}</span>`;
+}
+
+function fmtErr(e){
+  if(!e)return '';
+  try{const j=JSON.parse(e);return (j.error&&j.error.message)||j.message||e.slice(0,300)}catch(_){return String(e).slice(0,300)}
+}
+
+function renderSeg(seg){
+  const wait=(seg.status==='running'||seg.status==='submitted')&&seg.submitted_at
+    ?` · 已等 ${Math.max(0,Math.round(Date.now()/1000-seg.submitted_at))}s`:'';
+  const st={draft:['草稿',''],submitted:['已提交'+wait,'warn'],running:['渲染中'+wait,'warn'],
+    done:['完成','ok'],failed:['失败','err']}[seg.status]||[seg.status,''];
+  const post={none:['未配音',''],processing:['配音中','warn'],stale:['待重配','warn'],done:['已配音','ok'],failed:['配音失败','err']}[seg.post]||['',''];
+  const showFinal=seg.post==='done';
+  const pending=seg.status==='submitted'||seg.status==='running';
+  const vsrc=`/api/segments/${seg.id}/video?${showFinal?'final=1&':''}t=${Date.now()}`;
+  const video=seg.status==='done'?`<video src="${vsrc}" controls preload="metadata"></video>
+      <div class="row"><a href="${vsrc}" target="_blank" style="font-size:12px;color:var(--acc)">⤢ 新窗口播放</a>
+      <a href="/api/segments/${seg.id}/video" download="${seg.title}.mp4" style="font-size:12px;color:var(--acc)">⬇ 下载</a></div>`
+    :pending?'<div class="preview">🎬 渲染中，稍候自动刷新…</div>':'<div class="preview">暂无预览</div>';
+  const refs=seg.refs=seg.refs||{first_frame:null,images:[],videos:[],audios:[]};
+  const refsBlock=`<div class="refs">
+    <div class="row">
+      <span class="badge">参考素材</span>
+      ${refs.first_frame?refItem(seg,'first_frame',0):''}
+      <button class="mini" onclick="pickRef('${seg.id}','first_frame')">🖼 首帧图</button>
+      <button class="mini" onclick="pickRef('${seg.id}','images')">＋ 参考图</button>
+    </div>
+    <div class="row">${refs.images.map((e,i)=>refItem(seg,'images',i)).join('')}</div>
+    <div class="row">
+      ${refs.videos.map((e,i)=>refItem(seg,'videos',i)).join('')}
+      <button class="mini" onclick="addUrlRef('${seg.id}')">🎬 参考视频URL</button>
+    </div>
+    <div class="row">
+      ${refs.audios.map((e,i)=>refItem(seg,'audios',i)).join('')}
+      <button class="mini" onclick="pickRef('${seg.id}','audios')">🔊 参考音频</button>
+    </div>
+  </div>`;
+  const renderErr=seg.error?fmtErr(seg.error):'';
+  return `<div class="seg" id="seg-${seg.id}">
+    <div class="left">
+      ${video}
+      <input value="${seg.title.replace(/"/g,'&quot;')}" onchange="patchSeg('${seg.id}','title',this.value)">
+      <span><span class="badge ${st[1]}">${st[0]}</span> <span class="badge ${post[1]}">${post[0]}</span></span>
+      ${renderErr?`<span class="badge err" style="max-width:200px;white-space:normal;cursor:help" title="${renderErr.replace(/"/g,'&quot;')}">⚠ ${renderErr.length>30?renderErr.slice(0,27)+'…':renderErr}</span>`:''}
+      ${seg.post_error?`<span class="badge err" title="${seg.post_error}">错误详情</span>`:''}
+      <button class="primary" onclick="doRender('${seg.id}')">▶ 渲染</button>
+      <button class="warn" onclick="postSeg('${seg.id}')">🎙 配音+字幕</button>
+      <button onclick="pollSeg('${seg.id}')">🔄 查询</button>
+      <button class="danger" onclick="delSeg('${seg.id}')">删除</button>
+    </div>
+    <div class="right">
+      ${refsBlock}
+      <textarea placeholder="粘贴该片段的即梦段落式分镜提示词……" onchange="patchSeg('${seg.id}','prompt',this.value)">${seg.prompt}</textarea>
+      <div class="row">
+        <span class="badge">音色</span>
+        <select onchange="patchSeg('${seg.id}','voice',this.value)">${voiceOptions(seg.voice)}</select>
+        <span class="badge">旁白/台词（配音文本）</span>
+      </div>
+      <textarea class="narr" placeholder="这段的旁白或台词。留空则不配音。如：陆沉，你以为你赢了？这一次，换我执棋。" onchange="patchSeg('${seg.id}','narration',this.value)">${seg.narration||''}</textarea>
+    </div>
+  </div>`;
+}
+
+function pickRef(segId,kind){
+  const inp=document.createElement('input');inp.type='file';
+  inp.accept=kind==='audios'?'audio/*':'image/*';
+  inp.onchange=()=>{const f=inp.files[0];if(!f)return;
+    const fd=new FormData();fd.append('file',f);
+    api(`/api/segments/${segId}/refs/${kind}`,{method:'POST',body:fd}).then(()=>refreshSeg(segId)).catch(alertErr)};
+  inp.click();
+}
+
+function addUrlRef(segId){
+  const url=prompt('参考视频公网 URL（Ark 不支持视频 Base64，请填 https:// 地址，如对象存储/CDN 链接）');
+  if(!url)return;
+  api(`/api/segments/${segId}/refs/videos`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})})
+    .then(()=>refreshSeg(segId)).catch(alertErr);
+}
+
+async function delRef(segId,kind,i){
+  try{await api(`/api/segments/${segId}/refs/${kind}/${i}`,{method:'DELETE'});refreshSeg(segId)}catch(e){alertErr(e)}
+}
+
+function pickBgm(){
+  const inp=document.createElement('input');inp.type='file';inp.accept='audio/*';
+  inp.onchange=()=>{const f=inp.files[0];if(!f)return;
+    const fd=new FormData();fd.append('file',f);
+    api(`/api/projects/${cur.id}/bgm`,{method:'POST',body:fd}).then(()=>openProject(cur.id)).catch(alertErr)};
+  inp.click();
+}
+
+async function delBgm(){await api(`/api/projects/${cur.id}/bgm`,{method:'DELETE'});openProject(cur.id)}
+
+async function saveSetting(k,v){
+  const s=cur.settings;s[k]=v;
+  const q=`duration=${s.duration}&resolution=${s.resolution}&ratio=${s.ratio}&fontsize=${s.fontsize}&bgm_volume=${s.bgm_volume}`;
+  await api(`/api/projects/${cur.id}/settings?${q}`,{method:'PUT'});
+}
+
+async function addSegment(){await api(`/api/projects/${cur.id}/segments`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:`片段${cur.segments.length+1}`})});openProject(cur.id)}
+
+async function patchSeg(id,k,v){await api('/api/segments/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({[k]:v})})}
+
+async function doRender(id){
+  try{await api('/api/segments/'+id+'/render',{method:'POST'});refreshSeg(id);startPolling()}catch(e){alertErr(e)}
+}
+async function pollSeg(id){refreshSeg(id)}
+async function postSeg(id){
+  const el=$('seg-'+id);if(el)el.outerHTML=el.outerHTML.replace('暂无预览','配音处理中…');
+  try{const s=await api('/api/segments/'+id+'/postprocess',{method:'POST'});
+    const i=cur.segments.findIndex(x=>x.id===id);if(i>=0)cur.segments[i]=s;
+    const el2=$('seg-'+id);if(el2)el2.outerHTML=renderSeg(s);
+    if(s.post==='failed')alertErr(s.post_error);
+  }catch(e){alertErr(e);refreshSeg(id)}
+}
+
+async function delSeg(id){if(!confirm('删除该片段？'))return;await api('/api/segments/'+id,{method:'DELETE'});openProject(cur.id)}
+
+async function renderAll(){
+  const fails=[];
+  for(const s of cur.segments.filter(x=>x.status==='draft'||x.status==='failed')){
+    try{await api('/api/segments/'+s.id+'/render',{method:'POST'})}catch(e){fails.push(`「${s.title}」${(e.message||e).slice(0,150)}`)}
+  }
+  openProject(cur.id);startPolling();
+  if(fails.length)alert('以下片段提交失败：\n'+fails.join('\n'));
+}
+
+async function postAll(){
+  for(const s of cur.segments.filter(x=>x.status==='done'&&(x.post!=='done'||x.post==='stale')&&x.narration&&x.narration.trim())){
+    try{await postSeg(s.id)}catch(e){}
+  }
+}
+
+async function merge(){
+  try{const r=await api(`/api/projects/${cur.id}/merge`,{method:'POST'});
+    alert('合并完成：'+r.file+(r.skipped.length?'\n跳过未完成片段：'+r.skipped.join('、'):''));
+    cur.hasFinal=true;renderMain();
+  }catch(e){alertErr(e)}
+}
+
+function startPolling(){clearInterval(pollTimer);pollTimer=setInterval(async()=>{
+  const pend=cur.segments.filter(s=>['submitted','running'].includes(s.status));
+  if(!pend.length){clearInterval(pollTimer);return}
+  for(const s of pend)await refreshSeg(s.id);
+},5000)}
+
+async function refreshSeg(id){
+  try{const s=await api('/api/segments/'+id+'/status');
+    const i=cur.segments.findIndex(x=>x.id===id);
+    if(i>=0){
+      const prev=cur.segments[i];
+      if(s.status==='failed'&&!prev._alerted&&s.error){
+        alert(`「${s.title}」渲染失败：${fmtErr(s.error)}`);
+        s._alerted=true;
+      }
+      cur.segments[i]=s;
+    }
+    const el=$('seg-'+id);if(el){el.outerHTML=renderSeg(s)}
+  }catch(e){}
+}
+function alertErr(e){alert('操作失败：'+(e.message||e))}
+
+refresh();
+</script>
+</body>
+</html>
